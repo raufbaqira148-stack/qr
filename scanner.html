@@ -16,28 +16,28 @@
 body {
   margin: 0;
   min-height: 100vh;
-  background: #030712;
-  color: #e2e8f0;
-  font-family: Arial, sans-serif;
+  padding: 20px;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 20px;
+  background: #030712;
+  color: #e2e8f0;
+  font-family: Arial, sans-serif;
 }
 
 .container {
   width: 100%;
   max-width: 500px;
+  padding: 22px;
   background: #111827;
   border: 1px solid #374151;
   border-radius: 22px;
-  padding: 22px;
   text-align: center;
 }
 
 h2 {
-  margin-top: 0;
   color: #a78bfa;
+  margin-top: 0;
 }
 
 #reader {
@@ -53,6 +53,7 @@ h2 {
   border-radius: 12px;
   background: #1f2937;
   line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
 .status.success {
@@ -68,16 +69,7 @@ h2 {
 .info {
   color: #9ca3af;
   font-size: 13px;
-  margin-top: 15px;
-}
-
-button {
-  border: 0;
-  border-radius: 10px;
-  padding: 12px 20px;
-  background: #7c3aed;
-  color: white;
-  cursor: pointer;
+  line-height: 1.6;
   margin-top: 15px;
 }
 </style>
@@ -86,29 +78,29 @@ button {
 <body>
 
 <div class="container">
-
   <h2>DARK SCHOOL SCANNER</h2>
   <p>Arahkan kamera ke QR Code kartu siswa.</p>
 
   <div id="reader"></div>
 
   <div id="status" class="status">
-    Mengaktifkan kamera...
+    Menghubungkan kamera...
   </div>
 
   <div class="info">
-    Hasil scan akan langsung dikirim ke database absensi.
+    Absensi diproses otomatis setelah QR terbaca.
     <br>
-    Jangan tutup halaman selama proses scan.
+    Kamera akan siap untuk scan siswa berikutnya.
   </div>
-
 </div>
 
 <script>
-const params = new URLSearchParams(location.search);
+'use strict';
 
-const TICKET = params.get('ticket');
-const API_URL = params.get('api');
+const params = new URLSearchParams(window.location.search);
+
+const TICKET = params.get('ticket') || '';
+const API_URL = params.get('api') || '';
 
 let scanner = null;
 let busy = false;
@@ -123,42 +115,12 @@ function showStatus(message, type = '') {
 }
 
 
-// Mengirim hasil scan ke Google Apps Script
+// Mengirim QR ke Google Apps Script melalui JSONP
 function sendToDatabase(qrValue) {
   return new Promise((resolve, reject) => {
-
-    const script = document.createElement('script');
-
     let completed = false;
 
-    function finish(callback, value) {
-      if (completed) return;
-
-      completed = true;
-      clearTimeout(timeout);
-      script.remove();
-      callback(value);
-    }
-
-    window.scanCallback = function(result) {
-      finish(resolve, result);
-    };
-
-    const url = new URL(API_URL);
-
-    url.searchParams.set('action', 'scan');
-    url.searchParams.set('ticket', TICKET);
-    url.searchParams.set('qr', qrValue);
-    url.searchParams.set('callback', 'scanCallback');
-    url.searchParams.set('_', Date.now());
-
-    script.src = url.toString();
-
-    script.onerror = function() {
-      finish(reject, new Error(
-        'Tidak dapat menghubungi server absensi.'
-      ));
-    };
+    const script = document.createElement('script');
 
     const timeout = setTimeout(() => {
       finish(reject, new Error(
@@ -166,22 +128,68 @@ function sendToDatabase(qrValue) {
       ));
     }, 15000);
 
+    function finish(callback, value) {
+      if (completed) return;
+
+      completed = true;
+      clearTimeout(timeout);
+
+      script.remove();
+
+      if (window.scanCallback) {
+        delete window.scanCallback;
+      }
+
+      callback(value);
+    }
+
+    window.scanCallback = function(result) {
+      finish(resolve, result);
+    };
+
+    let endpoint;
+
+    try {
+      endpoint = new URL(API_URL);
+
+      if (endpoint.protocol !== 'https:') {
+        throw new Error('Alamat server harus menggunakan HTTPS.');
+      }
+
+      endpoint.searchParams.set('action', 'scan');
+      endpoint.searchParams.set('ticket', TICKET);
+      endpoint.searchParams.set('qr', qrValue);
+      endpoint.searchParams.set('callback', 'scanCallback');
+      endpoint.searchParams.set('_', Date.now());
+
+    } catch (error) {
+      finish(reject, error);
+      return;
+    }
+
+    script.onerror = function() {
+      finish(reject, new Error(
+        'Gagal menghubungi server absensi.'
+      ));
+    };
+
+    script.src = endpoint.toString();
+
     document.body.appendChild(script);
   });
 }
 
 
-// Ketika QR berhasil terbaca
+// Ketika QR berhasil dibaca
 async function onScanSuccess(decodedText) {
-
   if (busy) return;
 
   const now = Date.now();
 
-  // Menghindari pembacaan QR yang sama berulang kali
+  // Mengurangi pembacaan QR yang sama secara berulang
   if (
     decodedText === lastQR &&
-    now - lastScanTime < 3000
+    now - lastScanTime < 5000
   ) {
     return;
   }
@@ -199,44 +207,46 @@ async function onScanSuccess(decodedText) {
   try {
     const result = await sendToDatabase(decodedText);
 
-    if (result.success) {
+    if (result && result.success) {
       showStatus(
         result.message || 'Absensi berhasil disimpan.',
         'success'
       );
     } else {
       showStatus(
-        result.message || 'Absensi gagal disimpan.',
+        result && result.message
+          ? result.message
+          : 'Absensi gagal disimpan.',
         'error'
       );
     }
 
   } catch (error) {
     showStatus(error.message, 'error');
+
+  } finally {
+    // Kamera dilanjutkan otomatis
+    setTimeout(() => {
+      busy = false;
+
+      try {
+        scanner.resume();
+      } catch (error) {
+        showStatus(
+          'Kamera gagal dilanjutkan. Muat ulang halaman.',
+          'error'
+        );
+      }
+    }, 1800);
   }
-
-  // Scanner otomatis siap untuk siswa berikutnya
-  setTimeout(() => {
-    busy = false;
-
-    try {
-      scanner.resume();
-    } catch (error) {
-      showStatus(
-        'Kamera perlu dimulai ulang. Muat ulang halaman.',
-        'error'
-      );
-    }
-  }, 1800);
 }
 
 
-// Mengaktifkan kamera otomatis
+// Memulai kamera
 async function startCamera() {
-
   if (!TICKET || !API_URL) {
     showStatus(
-      'Tiket scanner tidak ditemukan. Buka scanner dari aplikasi absensi.',
+      'Tiket tidak ditemukan. Buka scanner dari aplikasi absensi.',
       'error'
     );
     return;
@@ -270,13 +280,22 @@ async function startCamera() {
 
   } catch (error) {
     showStatus(
-      'Kamera tidak dapat dibuka. Periksa izin kamera browser.',
+      'Kamera tidak dapat dibuka. Izinkan akses kamera browser dan coba muat ulang.',
       'error'
     );
   }
 }
 
+
+// Kamera aktif saat halaman dibuka
 window.addEventListener('load', startCamera);
+
+// Lepaskan kamera saat halaman ditutup
+window.addEventListener('beforeunload', () => {
+  if (scanner && scanner.isScanning) {
+    scanner.stop().catch(() => {});
+  }
+});
 </script>
 
 </body>
