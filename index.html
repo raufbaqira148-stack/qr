@@ -1,0 +1,243 @@
+
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Scanner Absensi QR</title>
+
+  <script src="https://unpkg.com/html5-qrcode"></script>
+
+  <style>
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      padding: 20px;
+      font-family: Arial, sans-serif;
+      color: white;
+      background:
+        radial-gradient(circle at top, #30205d, transparent 45%),
+        #080b1b;
+    }
+
+    .container {
+      max-width: 550px;
+      margin: 25px auto;
+      padding: 25px;
+      border: 1px solid #ffffff20;
+      border-radius: 20px;
+      background: #111831;
+      text-align: center;
+    }
+
+    h1 { margin-top: 5px; }
+
+    .muted {
+      color: #a5b4cc;
+      font-size: 14px;
+    }
+
+    #reader {
+      width: 100%;
+      margin: 22px auto;
+      overflow: hidden;
+      border-radius: 14px;
+      background: #050816;
+    }
+
+    #status {
+      padding: 14px;
+      border-radius: 10px;
+      background: #253253;
+      line-height: 1.5;
+      overflow-wrap: anywhere;
+    }
+
+    .success { background: #14532d !important; }
+    .error { background: #7f1d1d !important; }
+
+    .small {
+      font-size: 12px;
+      color: #94a3b8;
+      margin-top: 20px;
+    }
+  </style>
+</head>
+
+<body>
+  <div class="container">
+    <h1>Scanner Absensi QR</h1>
+    <p class="muted">Arahkan kamera ke QR Code siswa.</p>
+
+    <div id="reader"></div>
+
+    <div id="status">Memeriksa tiket scanner...</div>
+
+    <p class="small">
+      Kamera akan membaca QR secara otomatis.
+      Pastikan browser mendapatkan izin kamera.
+    </p>
+  </div>
+
+  <script>
+    // GANTI DENGAN URL WEB APP APPS SCRIPT MILIKMU.
+    const APPS_SCRIPT_URL =
+      'MASUKKAN_URL_WEB_APP_APPS_SCRIPT_DI_SINI';
+
+    const ticket = new URLSearchParams(location.search).get('ticket');
+
+    const statusBox = document.getElementById('status');
+
+    let scanner = null;
+    let processing = false;
+    let lastText = '';
+    let lastTime = 0;
+
+    function setStatus(message, type) {
+      statusBox.textContent = message;
+      statusBox.className = type || '';
+    }
+
+    function sendScan(qr) {
+      return new Promise((resolve, reject) => {
+        const callbackName =
+          'scanCallback_' + Date.now() + '_' +
+          Math.floor(Math.random() * 100000);
+
+        const script = document.createElement('script');
+        const separator = APPS_SCRIPT_URL.includes('?') ? '&' : '?';
+
+        const timeout = setTimeout(() => {
+          cleanup();
+          reject(new Error('Server tidak merespons. Periksa koneksi internet.'));
+        }, 20000);
+
+        function cleanup() {
+          clearTimeout(timeout);
+          delete window[callbackName];
+          script.remove();
+        }
+
+        window[callbackName] = function(result) {
+          cleanup();
+          resolve(result);
+        };
+
+        script.onerror = function() {
+          cleanup();
+          reject(new Error('Gagal menghubungi server absensi.'));
+        };
+
+        script.src =
+          APPS_SCRIPT_URL + separator +
+          'action=scan' +
+          '&ticket=' + encodeURIComponent(ticket) +
+          '&qr=' + encodeURIComponent(qr) +
+          '&callback=' + encodeURIComponent(callbackName);
+
+        document.body.appendChild(script);
+      });
+    }
+
+    async function onScanSuccess(decodedText) {
+      const now = Date.now();
+
+      if (processing) return;
+
+      if (decodedText === lastText && now - lastTime < 2500) {
+        return;
+      }
+
+      lastText = decodedText;
+      lastTime = now;
+      processing = true;
+
+      setStatus('QR terbaca. Menyimpan absensi...', '');
+
+      try {
+        const result = await sendScan(decodedText);
+
+        if (result.success) {
+          setStatus(
+            'BERHASIL\n' +
+            result.nama + '\n' +
+            'Kelas: ' + result.kelas + '\n' +
+            'Jam: ' + result.jam,
+            'success'
+          );
+        } else {
+          setStatus(result.message || 'Absensi gagal.', 'error');
+        }
+
+      } catch (error) {
+        setStatus(error.message, 'error');
+      }
+
+      setTimeout(() => {
+        processing = false;
+        setStatus(
+          'Scanner siap. Arahkan ke QR siswa berikutnya.',
+          ''
+        );
+      }, 1800);
+    }
+
+    async function startScanner() {
+      if (!ticket) {
+        setStatus('Tiket tidak ditemukan. Buka scanner dari aplikasi absensi.', 'error');
+        return;
+      }
+
+      if (
+        APPS_SCRIPT_URL.includes('MASUKKAN_URL') ||
+        !APPS_SCRIPT_URL.startsWith('https://')
+      ) {
+        setStatus('URL Apps Script belum diatur di file GitHub.', 'error');
+        return;
+      }
+
+      try {
+        scanner = new Html5Qrcode('reader');
+
+        const cameras = await Html5Qrcode.getCameras();
+
+        if (!cameras || cameras.length === 0) {
+          throw new Error('Kamera tidak ditemukan.');
+        }
+
+        const backCamera =
+          cameras.find(camera =>
+            /back|rear|environment|belakang/i.test(camera.label)
+          );
+
+        const cameraId = backCamera
+          ? backCamera.id
+          : cameras[cameras.length - 1].id;
+
+        await scanner.start(
+          cameraId,
+          {
+            fps: 10,
+            qrbox: { width: 240, height: 240 },
+            aspectRatio: 1
+          },
+          onScanSuccess,
+          () => {}
+        );
+
+        setStatus('Kamera aktif. Silakan scan QR siswa.', 'success');
+
+      } catch (error) {
+        setStatus(
+          'Tidak dapat membuka kamera: ' + error.message,
+          'error'
+        );
+      }
+    }
+
+    startScanner();
+  </script>
+</body>
+</html>
