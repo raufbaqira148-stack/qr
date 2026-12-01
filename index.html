@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="id">
 <head>
@@ -9,235 +8,262 @@
   <script src="https://unpkg.com/html5-qrcode"></script>
 
   <style>
-    * { box-sizing: border-box; }
+    * {
+      box-sizing: border-box;
+    }
 
     body {
       margin: 0;
       min-height: 100vh;
-      padding: 20px;
       font-family: Arial, sans-serif;
       color: white;
       background:
-        radial-gradient(circle at top, #30205d, transparent 45%),
+        radial-gradient(circle at 50% 10%, #30205e, transparent 45%),
         #080b1b;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      padding: 20px;
     }
 
-    .container {
+    .scanner-card {
+      width: 100%;
       max-width: 550px;
-      margin: 25px auto;
       padding: 25px;
-      border: 1px solid #ffffff20;
-      border-radius: 20px;
-      background: #111831;
+      background: rgba(17,24,49,.96);
+      border: 1px solid rgba(255,255,255,.12);
+      border-radius: 22px;
       text-align: center;
+      box-shadow: 0 20px 70px rgba(0,0,0,.4);
     }
 
-    h1 { margin-top: 5px; }
+    h1 {
+      margin: 5px 0 12px;
+    }
 
-    .muted {
-      color: #a5b4cc;
-      font-size: 14px;
+    .subtitle {
+      color: #aab6cc;
+      margin-bottom: 25px;
     }
 
     #reader {
       width: 100%;
-      margin: 22px auto;
       overflow: hidden;
-      border-radius: 14px;
-      background: #050816;
+      border-radius: 15px;
+      background: #080b1b;
     }
 
-    #status {
-      padding: 14px;
+    #reader video {
+      border-radius: 12px;
+    }
+
+    #result {
+      margin-top: 18px;
+      padding: 15px;
       border-radius: 10px;
-      background: #253253;
+      background: #172554;
+      min-height: 48px;
       line-height: 1.5;
-      overflow-wrap: anywhere;
     }
 
-    .success { background: #14532d !important; }
-    .error { background: #7f1d1d !important; }
+    .success {
+      background: #14532d !important;
+    }
 
-    .small {
+    .error {
+      background: #7f1d1d !important;
+    }
+
+    .info {
+      color: #aab6cc;
       font-size: 12px;
-      color: #94a3b8;
-      margin-top: 20px;
+      margin-top: 18px;
+    }
+
+    .hidden {
+      display: none;
     }
   </style>
 </head>
 
 <body>
-  <div class="container">
-    <h1>Scanner Absensi QR</h1>
-    <p class="muted">Arahkan kamera ke QR Code siswa.</p>
 
-    <div id="reader"></div>
+<div class="scanner-card">
 
-    <div id="status">Memeriksa tiket scanner...</div>
+  <h1>Scanner Absensi QR</h1>
 
-    <p class="small">
-      Kamera akan membaca QR secara otomatis.
-      Pastikan browser mendapatkan izin kamera.
-    </p>
+  <p class="subtitle">
+    Arahkan kamera ke QR Code siswa.
+  </p>
+
+  <div id="reader"></div>
+
+  <div id="result">
+    Menghubungkan scanner...
   </div>
 
-  <script>
-    // GANTI DENGAN URL WEB APP APPS SCRIPT MILIKMU.
-    const APPS_SCRIPT_URL =
-      'MASUKKAN_URL_WEB_APP_APPS_SCRIPT_DI_SINI';
+  <p class="info">
+    Kamera akan membaca QR secara otomatis.
+    Pastikan browser mendapatkan izin kamera.
+  </p>
 
-    const ticket = new URLSearchParams(location.search).get('ticket');
+</div>
 
-    const statusBox = document.getElementById('status');
+<script>
+const params = new URLSearchParams(window.location.search);
 
-    let scanner = null;
-    let processing = false;
-    let lastText = '';
-    let lastTime = 0;
+const API_URL = params.get('api') || '';
+const TICKET = params.get('ticket') || '';
 
-    function setStatus(message, type) {
-      statusBox.textContent = message;
-      statusBox.className = type || '';
+const resultBox = document.getElementById('result');
+
+let scanner = null;
+let isSending = false;
+let lastScanned = '';
+let lastScanTime = 0;
+
+function showMessage(message, type) {
+  resultBox.textContent = message;
+
+  resultBox.className = '';
+
+  if (type) {
+    resultBox.classList.add(type);
+  }
+}
+
+function startScanner() {
+  if (!API_URL || !TICKET) {
+    showMessage(
+      'Koneksi tidak ditemukan. Buka scanner melalui aplikasi absensi.',
+      'error'
+    );
+    return;
+  }
+
+  scanner = new Html5Qrcode('reader');
+
+  scanner.start(
+    { facingMode: 'environment' },
+    {
+      fps: 12,
+      qrbox: {
+        width: 250,
+        height: 250
+      },
+      aspectRatio: 1
+    },
+    onScanSuccess,
+    function() {}
+  ).then(function() {
+    showMessage('Kamera aktif. Silakan scan QR siswa.', 'success');
+  }).catch(function(error) {
+    showMessage(
+      'Kamera gagal dibuka. Periksa izin kamera browser.',
+      'error'
+    );
+  });
+}
+
+function onScanSuccess(decodedText) {
+  const now = Date.now();
+
+  if (isSending) return;
+
+  if (
+    decodedText === lastScanned &&
+    now - lastScanTime < 3000
+  ) {
+    return;
+  }
+
+  lastScanned = decodedText;
+  lastScanTime = now;
+
+  isSending = true;
+
+  if (scanner) {
+    scanner.pause(true);
+  }
+
+  sendToServer(decodedText);
+}
+
+function sendToServer(qrText) {
+  showMessage('QR terbaca. Mengirim data absensi...');
+
+  const callbackName =
+    'scanCallback_' + Date.now() + '_' +
+    Math.floor(Math.random() * 10000);
+
+  const script = document.createElement('script');
+
+  let finished = false;
+
+  function finish(response) {
+    if (finished) return;
+
+    finished = true;
+
+    delete window[callbackName];
+    script.remove();
+
+    if (response && response.success) {
+      showMessage(response.message, 'success');
+    } else {
+      showMessage(
+        response && response.message
+          ? response.message
+          : 'Gagal memproses absensi.',
+        'error'
+      );
     }
 
-    function sendScan(qr) {
-      return new Promise((resolve, reject) => {
-        const callbackName =
-          'scanCallback_' + Date.now() + '_' +
-          Math.floor(Math.random() * 100000);
+    setTimeout(function() {
+      isSending = false;
 
-        const script = document.createElement('script');
-        const separator = APPS_SCRIPT_URL.includes('?') ? '&' : '?';
-
-        const timeout = setTimeout(() => {
-          cleanup();
-          reject(new Error('Server tidak merespons. Periksa koneksi internet.'));
-        }, 20000);
-
-        function cleanup() {
-          clearTimeout(timeout);
-          delete window[callbackName];
-          script.remove();
+      if (scanner) {
+        try {
+          scanner.resume();
+        } catch (error) {
+          console.log(error);
         }
+      }
+    }, 2200);
+  }
 
-        window[callbackName] = function(result) {
-          cleanup();
-          resolve(result);
-        };
+  window[callbackName] = finish;
 
-        script.onerror = function() {
-          cleanup();
-          reject(new Error('Gagal menghubungi server absensi.'));
-        };
+  script.onerror = function() {
+    finish({
+      success: false,
+      message: 'Tidak dapat menghubungi server Apps Script.'
+    });
+  };
 
-        script.src =
-          APPS_SCRIPT_URL + separator +
-          'action=scan' +
-          '&ticket=' + encodeURIComponent(ticket) +
-          '&qr=' + encodeURIComponent(qr) +
-          '&callback=' + encodeURIComponent(callbackName);
+  const separator = API_URL.includes('?') ? '&' : '?';
 
-        document.body.appendChild(script);
+  script.src =
+    API_URL + separator +
+    'action=scan' +
+    '&ticket=' + encodeURIComponent(TICKET) +
+    '&qr=' + encodeURIComponent(qrText) +
+    '&callback=' + encodeURIComponent(callbackName);
+
+  document.body.appendChild(script);
+
+  setTimeout(function() {
+    if (!finished) {
+      finish({
+        success: false,
+        message: 'Server tidak merespons. Silakan coba lagi.'
       });
     }
+  }, 15000);
+}
 
-    async function onScanSuccess(decodedText) {
-      const now = Date.now();
+startScanner();
+</script>
 
-      if (processing) return;
-
-      if (decodedText === lastText && now - lastTime < 2500) {
-        return;
-      }
-
-      lastText = decodedText;
-      lastTime = now;
-      processing = true;
-
-      setStatus('QR terbaca. Menyimpan absensi...', '');
-
-      try {
-        const result = await sendScan(decodedText);
-
-        if (result.success) {
-          setStatus(
-            'BERHASIL\n' +
-            result.nama + '\n' +
-            'Kelas: ' + result.kelas + '\n' +
-            'Jam: ' + result.jam,
-            'success'
-          );
-        } else {
-          setStatus(result.message || 'Absensi gagal.', 'error');
-        }
-
-      } catch (error) {
-        setStatus(error.message, 'error');
-      }
-
-      setTimeout(() => {
-        processing = false;
-        setStatus(
-          'Scanner siap. Arahkan ke QR siswa berikutnya.',
-          ''
-        );
-      }, 1800);
-    }
-
-    async function startScanner() {
-      if (!ticket) {
-        setStatus('Tiket tidak ditemukan. Buka scanner dari aplikasi absensi.', 'error');
-        return;
-      }
-
-      if (
-        APPS_SCRIPT_URL.includes('MASUKKAN_URL') ||
-        !APPS_SCRIPT_URL.startsWith('https://')
-      ) {
-        setStatus('URL Apps Script belum diatur di file GitHub.', 'error');
-        return;
-      }
-
-      try {
-        scanner = new Html5Qrcode('reader');
-
-        const cameras = await Html5Qrcode.getCameras();
-
-        if (!cameras || cameras.length === 0) {
-          throw new Error('Kamera tidak ditemukan.');
-        }
-
-        const backCamera =
-          cameras.find(camera =>
-            /back|rear|environment|belakang/i.test(camera.label)
-          );
-
-        const cameraId = backCamera
-          ? backCamera.id
-          : cameras[cameras.length - 1].id;
-
-        await scanner.start(
-          cameraId,
-          {
-            fps: 10,
-            qrbox: { width: 240, height: 240 },
-            aspectRatio: 1
-          },
-          onScanSuccess,
-          () => {}
-        );
-
-        setStatus('Kamera aktif. Silakan scan QR siswa.', 'success');
-
-      } catch (error) {
-        setStatus(
-          'Tidak dapat membuka kamera: ' + error.message,
-          'error'
-        );
-      }
-    }
-
-    startScanner();
-  </script>
 </body>
 </html>
